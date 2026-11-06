@@ -1,0 +1,6 @@
+## 时光映射组件依赖
+## 使用 ESP-IDF 5.4.x 时请保持以下主版本，避免 TinyUSB API 变化。
+dependencies:
+  idf: ">=5.4"
+  espressif/esp_tinyusb: "~1.7.6"
+  espressif/usb_host_hid: "^1.2.1"

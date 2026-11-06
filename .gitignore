@@ -1,0 +1,14 @@
+build/
+build-*/
+build-*.log
+dist/
+sdkconfig
+sdkconfig.old
+managed_components/
+*.bin
+*.elf
+*.map
+*.pyc
+__pycache__/
+.idf_component_cache/
+.edge-*/

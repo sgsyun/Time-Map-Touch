@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="theme-color" content="#0a0e14">
+<title>时光映射 · TimeMapping</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">时</div>
+      <div class="brand-text">
+        <strong>时光映射</strong>
+        <span>TimeMapping · ESP32-S3</span>
+      </div>
+    </div>
+    <div class="top-status">
+      <span id="linkPill" class="pill pill-muted"><i class="dot"></i><span>输入板</span></span>
+      <span id="usbPill" class="pill pill-muted"><i class="dot"></i><span>手机</span></span>
+      <button class="icon-btn" id="refreshBtn" title="刷新状态" aria-label="刷新状态">
+        <svg viewBox="0 0 24 24"><path d="M17.6 6.4A8 8 0 1 0 19.9 14h-2.1A6 6 0 1 1 16 7.9L13 11h7V4z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 概览 -->
+    <section id="tab-dashboard" class="tab-page">
+      <div class="hero card">
+        <div class="hero-main">
+          <div class="eyebrow">当前映射目标</div>
+          <div class="target-toggle" id="targetToggle">
+            <button data-target="android" class="active">Android · 触摸</button>
+            <button data-target="ios">iOS · 触屏 / 光标</button>
+          </div>
+          <div class="hero-meta">
+            <span>方案 <b id="heroProfile">-</b></span>
+            <span>轮询 <b id="heroPoll">-</b></span>
+            <span id="heroPause" class="pill pill-muted">就绪</span>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button class="btn primary" id="pauseBtn">暂停映射</button>
+          <button class="btn ghost" id="resetBtn">重置触点</button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat card"><span>输入板链路</span><b id="statLink">-</b><small id="statLinkSub">-</small></div>
+        <div class="stat card"><span>USB 手机</span><b id="statUsb">-</b><small id="statUsbSub">-</small></div>
+        <div class="stat card"><span>活动触点</span><b id="statTouch">-</b><small>上限 10</small></div>
+        <div class="stat card"><span>引擎 tick</span><b id="statTicks">-</b><small id="statRate">-</small></div>
+        <div class="stat card"><span>空闲内存</span><b id="statHeap">-</b><small>内部 RAM</small></div>
+        <div class="stat card"><span>运行时长</span><b id="statUptime">-</b><small id="statIp">-</small></div>
+      </div>
+
+      <div class="two-col">
+        <div class="card preview-card">
+          <div class="card-head"><h2>映射预览</h2><span class="hint" id="previewHint">-</span></div>
+          <div class="screen-wrap mini"><canvas id="miniScreen"></canvas></div>
+          <div class="quick-tests">
+            <button class="btn ghost" id="testTouchBtn">测试中心触点</button>
+            <button class="btn ghost" id="testMouseBtn">测试鼠标右移</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>调试与快捷操作</h2></div>
+          <div class="action-list">
+            <button class="action-row" id="dashEditBtn"><span>编辑当前方案</span><em>映射 →</em></button>
+            <button class="action-row" id="dashPointerBtn"><span>鼠标模式（F8）</span><em id="pointerModeLabel">视角</em></button>
+            <button class="action-row" id="dashProfilesBtn"><span>切换 / 新建方案</span><em>方案 →</em></button>
+            <button class="action-row" id="dashSettingsBtn"><span>WiFi 与设备设置</span><em>设置 →</em></button>
+            <button class="action-row danger" id="dashRebootBtn"><span>重启主控板</span><em>重启</em></button>
+          </div>
+          <p class="note">提示：Android 与 iOS 都支持 F8/“鼠标模式”运行时切换指针/视角；iOS 触摸需在系统打开“辅助功能 → 缩放”，iPhone 指针需辅助触控。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 映射 -->
+    <section id="tab-mapping" class="tab-page hidden">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">可视化编辑</div>
+          <h1>映射方案 <span id="editorProfileName" class="accent">-</span></h1>
+        </div>
+        <div class="page-actions">
+          <span id="dirtyBadge" class="pill pill-warn hidden">未保存</span>
+          <button class="btn ghost" id="reloadProfileBtn">重新载入</button>
+          <button class="btn primary" id="saveProfileBtn">保存方案</button>
+        </div>
+      </div>
+
+      <div id="editorWarnings" class="warnings"></div>
+
+      <div class="editor-grid">
+        <div class="card canvas-card">
+          <div class="canvas-toolbar">
+            <div class="seg" id="canvasMode">
+              <button data-mode="select" class="active">选择 / 拖动</button>
+              <button data-mode="add">添加按键</button>
+            </div>
+            <div class="toolbar-right">
+              <button class="btn ghost small" id="deleteSelectedBtn">删除选中</button>
+              <span class="hint">拖动圆点调整位置</span>
+            </div>
+          </div>
+          <div class="screen-wrap">
+            <canvas id="screen"></canvas>
+          </div>
+          <div class="legend">
+            <span><i class="lg wheel"></i>WASD 轮盘</span>
+            <span><i class="lg view"></i>视角区</span>
+            <span><i class="lg key"></i>按键触点</span>
+            <span><i class="lg selected"></i>选中</span>
+          </div>
+        </div>
+
+        <div class="editor-side">
+          <div class="card hidden" id="addKeyCard">
+            <div class="card-head"><h2>添加按键</h2><button class="btn ghost small" id="addKeyClose">×</button></div>
+            <p class="note" id="addKeyPos">点击画布空白处选择位置</p>
+            <label>映射按键
+              <select id="addKeySelect"></select>
+            </label>
+            <button class="btn wide" id="addKeyConfirm">添加到此位置</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>基础</h2></div>
+            <label>方案名称<input id="pName" type="text" maxlength="31"></label>
+            <div class="field-row">
+              <label>手机方向
+                <select id="pRotation">
+                  <option value="0">横屏 / 0°</option>
+                  <option value="90">90°</option>
+                  <option value="180">180°</option>
+                  <option value="270">270°</option>
+                </select>
+              </label>
+              <label>轮询率
+                <select id="cPolling">
+                  <option value="250">250 Hz</option>
+                  <option value="500">500 Hz</option>
+                  <option value="1000">1000 Hz</option>
+                </select>
+              </label>
+            </div>
+            <label>iOS 设备
+              <select id="cIosMax">
+                <option value="5">iPhone（最多 5 点）</option>
+                <option value="10">iPad（最多 10 点）</option>
+              </select>
+            </label>
+            <label>iOS 指针灵敏度<input id="cIosSens" type="number" min="0.1" max="5" step="0.05"></label>
+            <p class="note">iOS 为混合身份：触摸屏 + 鼠标 + 键盘；F8 或概览“鼠标模式”切换指针/视角。触摸需开启“辅助功能 → 缩放”，iPhone 指针需辅助触控。</p>
+            <label>映射目标
+              <select id="cTarget">
+                <option value="android">Android · 绝对多点触摸</option>
+                <option value="ios">iOS · 混合模式（触摸+鼠标）</option>
+              </select>
+            </label>
+            <div class="field-row">
+              <label>画布宽 px<input id="cvW" type="number" min="320" max="3840" step="1"></label>
+              <label>画布高 px<input id="cvH" type="number" min="320" max="3840" step="1"></label>
+            </div>
+            <label>背景截图（仅本地预览）
+              <input id="cvBg" type="file" accept="image/*">
+            </label>
+            <button class="btn ghost small" id="cvBgClear">清除背景</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>WASD 移动轮盘</h2><label class="switch"><input id="wEnabled" type="checkbox"><i></i></label></div>
+            <div class="field-row">
+              <label>中心 X<input id="wX" type="number" min="0" max="1" step="0.001"></label>
+              <label>中心 Y<input id="wY" type="number" min="0" max="1" step="0.001"></label>
+            </div>
+            <div class="field-row">
+              <label>行走半径<input id="wRadius" type="number" min="0.005" max="0.4" step="0.001"></label>
+              <label>加速半径<input id="wSprintRadius" type="number" min="0.005" max="0.5" step="0.001"></label>
+            </div>
+            <div class="key-grid">
+              <button class="keycap" data-capture="wheel.up">W<br><small id="wUpLabel">W</small></button>
+              <button class="keycap" data-capture="wheel.left">A<br><small id="wLeftLabel">A</small></button>
+              <button class="keycap" data-capture="wheel.down">S<br><small id="wDownLabel">S</small></button>
+              <button class="keycap" data-capture="wheel.right">D<br><small id="wRightLabel">D</small></button>
+              <button class="keycap wide" data-capture="wheel.sprint">加速键 <small id="wSprintLabel">LSHIFT</small></button>
+            </div>
+            <label>加速方式
+              <select id="wSprintMode">
+                <option value="hold">按住</option>
+                <option value="toggle">切换</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>FPS 视角区</h2><label class="switch"><input id="vEnabled" type="checkbox"><i></i></label></div>
+            <div class="field-row">
+              <label>中心 X<input id="vX" type="number" min="0" max="1" step="0.001"></label>
+              <label>中心 Y<input id="vY" type="number" min="0" max="1" step="0.001"></label>
+            </div>
+            <div class="field-row">
+              <label>宽度<input id="vW" type="number" min="0.02" max="1" step="0.001"></label>
+              <label>高度<input id="vH" type="number" min="0.02" max="1" step="0.001"></label>
+            </div>
+            <div class="field-row">
+              <label>横向灵敏度<input id="vSensX" type="number" min="0.05" max="10" step="0.01"></label>
+              <label>纵向灵敏度<input id="vSensY" type="number" min="0.05" max="10" step="0.01"></label>
+            </div>
+            <div class="field-row">
+              <label>静止释放 ms<input id="vRelease" type="number" min="0" max="1000" step="10"></label>
+              <label>激活方式
+                <select id="vActivate">
+                  <option value="always">鼠标移动即生效</option>
+                  <option value="button">按住指定键</option>
+                </select>
+              </label>
+            </div>
+            <button class="keycap wide" data-capture="view.activateKey">视角激活键 <small id="vActivateLabel">RMB</small></button>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>按键映射</h2><button class="btn ghost small" id="addKeyBtn">+ 添加</button></div>
+            <div id="keyList" class="key-list"></div>
+            <p class="note">A/D 同时被 WASD 轮盘使用时，轮盘优先；需要把 A/D 映射为动作时，请先修改轮盘键或停用轮盘。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>高级</h2></div>
+            <label class="check-row"><input id="rEnabled" type="checkbox"> 连点（自动脉冲左键）</label>
+            <div class="field-row">
+              <button class="keycap" data-capture="rapid.toggle">连点开关 <small id="rToggleLabel">V</small></button>
+              <label>间隔 ms<input id="rInterval" type="number" min="10" max="2000" step="5"></label>
+            </div>
+            <label>按下时长 ms<input id="rPress" type="number" min="1" max="1000" step="5"></label>
+            <hr>
+            <label class="check-row"><input id="rcEnabled" type="checkbox"> 压枪补偿</label>
+            <div class="field-row">
+              <button class="keycap" data-capture="recoil.hold">触发键 <small id="rcHoldLabel">RMB</small></button>
+              <label>强度 / 秒<input id="rcStrength" type="number" min="0" max="1" step="0.01"></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>高级 JSON</h2></div>
+            <details>
+              <summary>查看 / 编辑当前方案 JSON</summary>
+              <textarea id="profileJson" spellcheck="false"></textarea>
+              <button class="btn ghost small" id="applyJsonBtn">应用 JSON 到编辑器</button>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="sticky-actions">
+        <button class="btn ghost" id="saveProfileBtn2">保存方案</button>
+        <button class="btn primary" id="saveProfileBtn3">保存并应用</button>
+      </div>
+    </section>
+
+    <!-- 方案 -->
+    <section id="tab-profiles" class="tab-page hidden">
+      <div class="page-head">
+        <div><div class="eyebrow">Profile Library</div><h1>方案管理</h1></div>
+        <div class="page-actions">
+          <button class="btn ghost" id="importProfileBtn">导入 JSON</button>
+          <button class="btn primary" id="newProfileBtn">新建方案</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>我的方案</h2><span class="hint" id="profileCount">-</span></div>
+        <div id="profileList" class="profile-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>使用说明</h2></div>
+        <div class="help-grid">
+          <div><h3>方案是什么？</h3><p>方案保存了轮盘、视角区、触点位置和高级参数。切换方案会立即热加载，不需要重启。</p></div>
+          <div><h3>推荐流程</h3><p>进入游戏 → 用“映射预览”对照屏幕布局 → 拖动圆点 → 保存 → 在手机上试触点。</p></div>
+          <div><h3>导入 / 导出</h3><p>导出的 JSON 只包含方案，不包含 WiFi 密码。可以把方案分享给同一固件版本。</p></div>
+        </div>
+      </div>
+      <input id="importFile" type="file" accept="application/json,.json" class="hidden">
+    </section>
+
+    <!-- 设置 -->
+    <section id="tab-settings" class="tab-page hidden">
+      <div class="page-head"><div><div class="eyebrow">Device & WiFi</div><h1>设置</h1></div><button class="btn primary" id="saveSettingsBtn">保存设置</button></div>
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head"><h2>WiFi 热点</h2><span class="hint">修改后需重启</span></div>
+          <label>SSID<input id="wifiSsid" type="text" maxlength="32" placeholder="TimeMapping"></label>
+          <label>密码（留空保持原密码）<input id="wifiPass" type="password" maxlength="63" placeholder="至少 8 位"></label>
+          <div class="field-row">
+            <label>信道
+              <select id="wifiChannel">
+                <option value="1">1</option><option value="6" selected>6</option><option value="11">11</option>
+              </select>
+            </label>
+            <label>当前 IP<input id="wifiIp" type="text" readonly></label>
+          </div>
+          <p class="note">SSID 填 <code>TimeMapping</code> 时会自动追加 MAC 后四位，避免多台设备同名。密码为空且长度小于 8 时热点将开放。</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>设备信息</h2></div>
+          <div class="info-list">
+            <div><span>产品</span><b>时光映射 TimeMapping</b></div>
+            <div><span>固件</span><b id="devVersion">-</b></div>
+            <div><span>主控</span><b>ESP32-S3 · 复合 HID</b></div>
+            <div><span>输入板</span><b id="devLink">-</b></div>
+            <div><span>手机</span><b id="devUsb">-</b></div>
+            <div><span>空闲内存</span><b id="devHeap">-</b></div>
+            <div><span>热点</span><b id="devSsid">-</b></div>
+          </div>
+          <div class="button-row">
+            <button class="btn ghost" id="rebootBtn">重启设备</button>
+            <button class="btn danger" id="releaseBtn">释放所有触点</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>接线与 iOS 设置</h2></div>
+        <div class="help-grid">
+          <div>
+            <h3>双板接线</h3>
+            <p>输入板 GPIO1(TX) → 主控板 GPIO2(RX)；输入板 GPIO2(RX) → 主控板 GPIO1(TX)；两块板 GND 必须相连。输入板用 OTG/拓展坞接键鼠，主控板原生 USB 接手机。</p>
+          </div>
+          <div>
+            <h3>iOS 混合模式</h3>
+            <p>iOS 目标为“触摸屏 + 鼠标 + 键盘”。触摸需打开“设置 → 辅助功能 → 缩放”；iPhone 指针需辅助触控并在“设备”里连接鼠标，iPad 原生支持。按 F8 或概览“鼠标模式”切换指针/视角。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" role="navigation">
+    <button data-tab="dashboard" class="active">
+      <svg viewBox="0 0 24 24"><path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v8h8V3z"/></svg><span>概览</span>
+    </button>
+    <button data-tab="mapping">
+      <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm-4 7h8v2H8zm0 4h5v2H8z"/></svg><span>映射</span>
+    </button>
+    <button data-tab="profiles">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z"/></svg><span>方案</span>
+    </button>
+    <button data-tab="settings">
+      <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 .1-1 7.5 7.5 0 0 0-.1-1l2.1-1.6-2-3.4-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.3 2.7a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.4L5.6 11a7.5 7.5 0 0 0-.1 1 7.5 7.5 0 0 0 .1 1l-2.1 1.6 2 3.4 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.3-2.7a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.4zM13 15.5A3.5 3.5 0 1 1 13 8a3.5 3.5 0 0 1 0 7.5z"/></svg><span>设置</span>
+    </button>
+  </nav>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="captureOverlay" class="capture-overlay hidden">
+  <div class="capture-box">
+    <h2>请按下一个键</h2>
+    <p>支持键盘按键和鼠标左/右/中/侧键。按 ESC 取消。</p>
+    <div class="capture-demo">⌨️ / 🖱️</div>
+    <button class="btn ghost" id="captureCancel">取消</button>
+  </div>
+</div>
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <h2 id="modalTitle">提示</h2>
+    <p id="modalText"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="modalCancel">取消</button>
+      <button class="btn primary" id="modalOk">确定</button>
+    </div>
+  </div>
+</div>
+<script src="/app.js?v=20261106d"></script>
+</body>
+</html>

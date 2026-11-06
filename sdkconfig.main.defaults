@@ -1,0 +1,2 @@
+# 主控板默认角色
+CONFIG_TM_ROLE_MAIN=y

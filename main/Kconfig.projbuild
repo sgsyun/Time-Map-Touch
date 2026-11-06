@@ -1,0 +1,62 @@
+menu "TimeMapping 配置"
+
+    choice TM_ROLE
+        prompt "开发板角色"
+        default TM_ROLE_MAIN
+        help
+          main  = 主控板：WiFi/WebUI + 映射引擎 + USB Device 注入手机
+          input = 输入板：USB Host 接键鼠 + 通过 UART 发给主控板
+        config TM_ROLE_MAIN
+            bool "主控板 main（接手机）"
+        config TM_ROLE_INPUT
+            bool "输入板 input（接键鼠）"
+    endchoice
+
+    config TM_LINK_UART_NUM
+        int "板间 UART 编号"
+        default 1
+        range 0 2
+        help
+          默认 UART1。UART0 保留给日志/烧录。
+
+    config TM_LINK_TX_GPIO
+        int "板间 UART TX 引脚"
+        default 1
+
+    config TM_LINK_RX_GPIO
+        int "板间 UART RX 引脚"
+        default 2
+
+    config TM_LINK_BAUD
+        int "板间 UART 波特率"
+        default 921600
+        help
+          两块板必须一致。长线或干扰大时可降到 460800。
+
+    config TM_WIFI_SSID_PREFIX
+        string "WiFi AP 名称前缀"
+        default "TimeMapping"
+        help
+          实际 SSID = 前缀-MAC末4位，例如 TimeMapping-A1B2。
+
+    config TM_WIFI_PASSWORD
+        string "WiFi AP 默认密码"
+        default "shiguang123"
+        help
+          至少 8 位；首次启动写入配置。建议在 WebUI 中修改。
+
+    config TM_ENABLE_WEBUI
+        bool "启用 WebUI / REST API"
+        default y
+        depends on TM_ROLE_MAIN
+
+    config TM_WEB_PORT
+        int "Web 端口"
+        default 80
+        depends on TM_ENABLE_WEBUI
+
+    config TM_DEBUG_LOG
+        bool "输出调试日志"
+        default y
+
+endmenu
