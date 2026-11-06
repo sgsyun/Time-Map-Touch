@@ -2,15 +2,20 @@
 """PC keyboard/mouse -> input board UART0 (COM4) test bridge.
 
 This bypasses the input board's USB Host port, so it can be used when no
-USB-C OTG hub is available.  It sends the same K/M link command lines that the
+USB-C OTG hub is available. It sends the same K/M link command lines that the
 input firmware accepts, so the rest of the chain (input board -> UART link ->
 main board -> phone HID) is exercised.
 
-Windows-only (uses msvcrt/ctypes).  Run:
+Windows-only (uses msvcrt/ctypes). Run:
   python tools/pc_serial_hid_test.py --port COM4
 
-Press F12 or Ctrl+C to stop.  Keys are captured globally while the script is
+Press F12 or Ctrl+C to stop. Keys are captured globally while the script is
 running; mouse movement is sent as relative view movement.
+
+The old version polled at only 60 Hz. This version polls keyboard/mouse at
+250 Hz and coalesces mouse motion to at most 250 USB-serial packets per
+second, which keeps the 115200-baud UART0 reliable while making view movement
+noticeably smoother.
 """
 from __future__ import annotations
 
@@ -76,9 +81,20 @@ def main() -> int:
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--seconds", type=float, default=0,
                     help="auto stop after N seconds (0 = until F12)")
+    ap.add_argument("--poll-hz", type=int, default=250,
+                    help="keyboard/mouse polling rate (default 250)")
+    ap.add_argument("--mouse-hz", type=int, default=250,
+                    help="max mouse packets per second (default 250)")
     ap.add_argument("--verbose", action="store_true",
                     help="print keyboard/button transitions")
+    ap.add_argument("--board-log", action="store_true",
+                    help="also print input-board serial logs")
     args = ap.parse_args()
+
+    poll_hz = max(60, min(1000, args.poll_hz))
+    mouse_hz = max(30, min(500, args.mouse_hz))
+    poll_interval = 1.0 / poll_hz
+    mouse_interval = 1.0 / mouse_hz
 
     try:
         ser = serial.Serial(args.port, args.baud, timeout=0, write_timeout=0.5)
@@ -86,13 +102,23 @@ def main() -> int:
         print(f"open {args.port} failed: {exc}")
         return 2
 
+    # Windows default timer granularity is ~15.6 ms; request 1 ms so the
+    # 4 ms polling loop is not rounded down to roughly 64 Hz.
+    winmm = ctypes.windll.winmm
+    try:
+        winmm.timeBeginPeriod(1)
+    except Exception:
+        winmm = None
+
     print("PC -> input board serial HID test")
     print(f"  port: {args.port} @ {args.baud}")
+    print(f"  poll: {poll_hz} Hz, mouse packets: <= {mouse_hz} Hz")
     print("  WASD/letters/mouse are captured globally; move PC mouse to turn view")
     print("  F12 or Ctrl+C to stop")
     if args.seconds > 0:
         print(f"  auto-stop after {args.seconds:.0f}s")
     print("  note: this bypasses the input board USB Host port; it tests UART/link/main/phone")
+    print("  tip: a real USB mouse through an OTG hub is smoother than this bridge")
 
     stop_reader = threading.Event()
     def board_reader():
@@ -106,16 +132,22 @@ def main() -> int:
                 if text:
                     print(text, flush=True)
             time.sleep(0.01)
-    threading.Thread(target=board_reader, daemon=True).start()
+    if args.board_log:
+        threading.Thread(target=board_reader, daemon=True).start()
 
-    deadline = time.time() + args.seconds if args.seconds > 0 else None
+    deadline = time.perf_counter() + args.seconds if args.seconds > 0 else None
 
     pressed: set[int] = set()
     f9_prev = False
     pt = POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     last_x, last_y = pt.x, pt.y
-    last_buttons = 0
+    last_sent_buttons = 0
+    pending_dx = 0
+    pending_dy = 0
+    next_mouse_send = time.perf_counter()
+    frames = 0
+    mouse_packets = 0
 
     def send(line: str) -> None:
         try:
@@ -125,13 +157,25 @@ def main() -> int:
         if args.verbose and line.startswith("K "):
             print("  ->", line, flush=True)
 
-    # Clear any key state left by a previous run, then release with F9 on demand.
+    def flush_mouse(force: bool = False) -> None:
+        nonlocal pending_dx, pending_dy, last_sent_buttons, mouse_packets
+        buttons = last_sent_buttons
+        if not force and not pending_dx and not pending_dy:
+            return
+        send(f"M {clamp16(pending_dx)} {clamp16(pending_dy)} {buttons} 0")
+        pending_dx = 0
+        pending_dy = 0
+        mouse_packets += 1
+
+    # Clear any key state left by a previous run.
     for usage in set(VK_TO_HID.values()):
         send(f"K {usage} 0")
 
     try:
+        next_poll = time.perf_counter()
         while True:
-            if deadline is not None and time.time() >= deadline:
+            now = time.perf_counter()
+            if deadline is not None and now >= deadline:
                 print("auto-stop timer reached", flush=True)
                 break
             if down(VK_F12):
@@ -156,10 +200,11 @@ def main() -> int:
                     pressed.remove(usage)
                     send(f"K {usage} 0")
 
-            # Mouse relative movement + buttons.
+            # Accumulate mouse motion; flush at mouse_hz or immediately on a
+            # button edge so clicks stay responsive.
             user32.GetCursorPos(ctypes.byref(pt))
-            dx = pt.x - last_x
-            dy = pt.y - last_y
+            pending_dx += pt.x - last_x
+            pending_dy += pt.y - last_y
             last_x, last_y = pt.x, pt.y
             buttons = 0
             if down(VK_LBUTTON):
@@ -168,14 +213,28 @@ def main() -> int:
                 buttons |= 2
             if down(VK_MBUTTON):
                 buttons |= 4
-            if dx or dy or buttons != last_buttons:
-                send(f"M {clamp16(dx)} {clamp16(dy)} {buttons} 0")
-                last_buttons = buttons
 
-            time.sleep(1.0 / 60.0)
+            if buttons != last_sent_buttons:
+                last_sent_buttons = buttons
+                flush_mouse(force=True)
+                next_mouse_send = now + mouse_interval
+            elif now >= next_mouse_send:
+                flush_mouse()
+                next_mouse_send = now + mouse_interval
+
+            frames += 1
+            next_poll += poll_interval
+            delay = next_poll - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -poll_interval * 4:
+                # We fell far behind (USB/serial stall); resync instead of
+                # trying to catch up with a burst.
+                next_poll = time.perf_counter()
     except KeyboardInterrupt:
         pass
     finally:
+        flush_mouse(force=True)
         for usage in list(pressed):
             send(f"K {usage} 0")
         send("M 0 0 0 0")
@@ -184,7 +243,12 @@ def main() -> int:
             ser.close()
         except Exception:
             pass
-        print("stopped; released keys/mouse")
+        if winmm is not None:
+            try:
+                winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+        print(f"stopped; frames={frames}, mouse_packets={mouse_packets}")
     return 0
 
 

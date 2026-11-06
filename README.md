@@ -139,13 +139,19 @@ python -m esptool --chip esp32s3 --port COM4 --baud 460800 `
 
 ```powershell
 Set-Location D:\ccccccccccccccccc\TimeMapping
-python .\tools\pc_serial_hid_test.py --port COM4 --verbose
+python .\tools\pc_serial_hid_test.py --port COM4
 ```
 
-- 全局捕获 PC 键盘/鼠标；
-- WASD、视角、左右键通过 input 板链路到达 main；
+- 默认 **250 Hz** 轮询键盘/鼠标，鼠标报文最多 250 包/秒，明显比旧的 60 Hz 顺滑；
+- 需要调参时：
+  ```powershell
+  python .\tools\pc_serial_hid_test.py --port COM4 --poll-hz 500 --mouse-hz 250
+  ```
+- `--verbose` 打印键位变化，`--board-log` 同时打印输入板串口日志；
 - F9 释放全部键，F12 退出；
 - 该模式绕过 input 板 USB Host，只验证 UART/链路/main/手机。
+
+> 这是无 Hub 时的测试通道，受 PC 定时器、115200 UART 和 Windows 鼠标采样限制。**实际用 OTG Hub 把 USB 鼠标直接接 input 板会更顺滑**：input 板 USB Host 直接按鼠标报告率采样，不经过 PC 和 115200 串口。
 
 ---
 
