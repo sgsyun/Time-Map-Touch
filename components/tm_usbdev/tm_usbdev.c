@@ -40,6 +40,20 @@ static const uint8_t s_finger_desc[] = {
     0xC0,
 };
 
+/* Android 手指：额外带 Contact Width/Height，每指 8 字节。
+ * iOS 的触摸报告保持 6 字节，避免影响已验证的 iOS 路径。 */
+static const uint8_t s_finger_desc_size[] = {
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+    0x75, 0x07, 0x95, 0x01, 0x81, 0x03,
+    0x09, 0x51, 0x15, 0x00, 0x25, 0xFF, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
+    0x05, 0x01, 0x09, 0x30, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02,
+    0x09, 0x31, 0x81, 0x02,
+    0x05, 0x0D, 0x09, 0x48, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02,
+    0x09, 0x49, 0x81, 0x02,
+    0xC0,
+};
+
 /* 鼠标：6 字节，无 Report ID，报告协议
  * buttons(8) + X(16) + Y(16) + wheel(8) = 48 bit = 6 字节 */
 static const uint8_t s_desc_mouse[] = {
@@ -68,6 +82,8 @@ static const uint8_t s_desc_keyboard[] = {
 static uint8_t s_desc_touch_full[768];
 static uint16_t s_desc_touch_len;
 static uint8_t s_touch_contacts = TM_MAX_CONTACTS;
+static bool s_touch_has_size;
+static bool s_release_pending;
 static int8_t s_touch_itf = 0;
 static int8_t s_mouse_itf = 1;
 static int8_t s_kb_itf = 2;
@@ -82,8 +98,13 @@ static uint8_t clamp_contacts(uint8_t n)
 
 static void build_touch_desc(uint8_t contacts)
 {
+    /* 面积字段在 iOS/Android 上都会影响触摸解析，恢复为原来的 6 字节
+     * 手指报告；Android 恢复 10 点。 */
+    s_touch_has_size = false;
     contacts = clamp_contacts(contacts);
     s_touch_contacts = contacts;
+    const uint8_t *finger = s_touch_has_size ? s_finger_desc_size : s_finger_desc;
+    uint16_t finger_len = s_touch_has_size ? sizeof(s_finger_desc_size) : sizeof(s_finger_desc);
     uint16_t n = 0;
     /* 头部到第一个 collection 开始 */
     const uint8_t head[] = {
@@ -92,8 +113,8 @@ static void build_touch_desc(uint8_t contacts)
     };
     memcpy(s_desc_touch_full + n, head, sizeof(head)); n += sizeof(head);
     for (int i = 0; i < contacts; i++) {
-        memcpy(s_desc_touch_full + n, s_finger_desc, sizeof(s_finger_desc));
-        n += sizeof(s_finger_desc);
+        memcpy(s_desc_touch_full + n, finger, finger_len);
+        n += finger_len;
     }
     /* Feature Report ID 2：Contact Count Maximum */
     const uint8_t feat[] = {
@@ -199,7 +220,7 @@ static tm_usbdev_stats_t s_stats;
 static bool s_inited;
 static bool s_mounted;
 static SemaphoreHandle_t s_lock;
-static uint8_t s_prev_touch[TM_MAX_CONTACTS * 6 + 1];
+static uint8_t s_prev_touch[TM_MAX_CONTACTS * 8 + 1];
 static uint8_t s_prev_touch_len;
 static uint8_t s_prev_kb[8];
 static uint8_t s_prev_buttons;
@@ -273,26 +294,29 @@ static uint16_t build_touch_payload(const tm_report_t *r, uint8_t *buf)
     uint8_t count = r->touch_count > s_touch_contacts ? s_touch_contacts : r->touch_count;
     buf[n++] = count;
     for (int i = 0; i < s_touch_contacts; i++) {
+        int per = s_touch_has_size ? 8 : 6;
         if (i < count) {
-            buf[n++] = 0x01;  /* tip switch only (iOS compatible) */
+            buf[n++] = 0x01;  /* tip switch only */
             buf[n++] = r->touches[i].id;
             buf[n++] = (uint8_t)(r->touches[i].x & 0xFF);
             buf[n++] = (uint8_t)(r->touches[i].x >> 8);
             buf[n++] = (uint8_t)(r->touches[i].y & 0xFF);
             buf[n++] = (uint8_t)(r->touches[i].y >> 8);
+            if (s_touch_has_size) {
+                buf[n++] = (uint8_t)(r->touches[i].width & 0xFF);
+                buf[n++] = (uint8_t)(r->touches[i].width >> 8);
+                buf[n++] = (uint8_t)(r->touches[i].height & 0xFF);
+                buf[n++] = (uint8_t)(r->touches[i].height >> 8);
+            }
         } else {
             /* 未激活槽不要填 0,0：iOS 会把它当成一个滑到左上角的触点。
-             * 保留上一帧的位置，只把 Tip/Switch 清 0。 */
-            int off = 1 + i * 6;
-            if (s_prev_touch_len == s_touch_contacts * 6 + 1) {
+             * 保留上一帧的位置/面积，只把 Tip/Switch 清 0。 */
+            int off = 1 + i * per;
+            if (s_prev_touch_len == s_touch_contacts * per + 1) {
                 buf[n++] = 0x00;
-                buf[n++] = s_prev_touch[off + 1];
-                buf[n++] = s_prev_touch[off + 2];
-                buf[n++] = s_prev_touch[off + 3];
-                buf[n++] = s_prev_touch[off + 4];
-                buf[n++] = s_prev_touch[off + 5];
+                for (int k = 1; k < per; k++) buf[n++] = s_prev_touch[off + k];
             } else {
-                for (int k = 0; k < 6; k++) buf[n++] = 0;
+                for (int k = 0; k < per; k++) buf[n++] = 0;
             }
         }
     }
@@ -302,11 +326,35 @@ static uint16_t build_touch_payload(const tm_report_t *r, uint8_t *buf)
 static void send_touch_locked(const tm_report_t *r)
 {
     if (s_touch_itf < 0) return;
-    /* 周期性重发当前触摸状态；iOS 对触摸抬起的单次报文偶尔不处理。 */
     int64_t now_us = esp_timer_get_time();
     if (now_us - s_last_touch_send_us > 100000) s_touch_dirty = true;
 
-    uint8_t payload[TM_MAX_CONTACTS * 6 + 1];
+    uint8_t prev_count = s_prev_touch_len ? s_prev_touch[0] : 0;
+
+    /* 两段式抬起：先发一帧“Contact Count 不变、Tip=0”，再发 count=0。
+     * iOS 对直接 count 0 的释放偶尔不处理，会造成触点卡在边缘。 */
+    if (r->touch_count == 0 && prev_count > 0 && !s_release_pending) {
+        if (!s_mounted || !tud_hid_n_ready((uint8_t)s_touch_itf)) {
+            s_touch_dirty = true;
+            return;
+        }
+        uint8_t rel[TM_MAX_CONTACTS * 8 + 1];
+        memcpy(rel, s_prev_touch, s_prev_touch_len);
+        rel[0] = prev_count;
+        int per = s_touch_has_size ? 8 : 6;
+        for (int i = 0; i < prev_count; i++) rel[1 + i * per] = 0x00;
+        if (tud_hid_n_report((uint8_t)s_touch_itf, 1, rel, s_prev_touch_len)) {
+            memcpy(s_prev_touch, rel, s_prev_touch_len);
+            s_release_pending = true;
+            s_touch_dirty = true;
+        } else {
+            s_touch_dirty = true;
+        }
+        return;
+    }
+    if (r->touch_count > 0) s_release_pending = false;
+
+    uint8_t payload[TM_MAX_CONTACTS * 8 + 1];
     uint16_t len = build_touch_payload(r, payload);
     bool changed = (len != s_prev_touch_len) || memcmp(payload, s_prev_touch, len) != 0;
     if (!changed && !s_touch_dirty) return;
@@ -314,11 +362,9 @@ static void send_touch_locked(const tm_report_t *r)
         s_touch_dirty = true;
         return;
     }
-    uint8_t prev_count = s_prev_touch_len ? s_prev_touch[0] : 0;
     if (tud_hid_n_report((uint8_t)s_touch_itf, 1, payload, len)) {
         memcpy(s_prev_touch, payload, len);
         s_prev_touch_len = (uint8_t)len;
-        (void)prev_count;
         s_touch_dirty = false;
         s_last_touch_send_us = now_us;
         s_stats.touch_reports++;
@@ -417,8 +463,9 @@ int tm_usbdev_init(uint8_t profile, uint8_t touch_contacts)
 
     s_lock = xSemaphoreCreateRecursiveMutex();
     memset(&s_stats, 0, sizeof(s_stats));
+    s_release_pending = false;
     memset(s_prev_touch, 0, sizeof(s_prev_touch));
-    s_prev_touch_len = (uint8_t)(s_touch_contacts * 6 + 1);
+    s_prev_touch_len = (uint8_t)(s_touch_contacts * (s_touch_has_size ? 8 : 6) + 1);
     memset(s_prev_kb, 0, sizeof(s_prev_kb));
     s_prev_buttons = 0;
 

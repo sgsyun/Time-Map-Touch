@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define TM_VERSION              "0.0.1bate"
+#define TM_VERSION              "0.0.2bate"
 #define TM_NAME_LEN             32
 #define TM_PATH_LEN             96
 #define TM_MAX_BINDINGS         32
@@ -171,6 +171,7 @@ typedef struct {
     uint8_t schema;          /* = 1 */
     char name[TM_MAX_PROFILE_NAME];
     uint16_t rotation;       /* 0/90/180/270 */
+    uint16_t screen_w, screen_h; /* 手机物理分辨率，用于轮盘做等长补偿 */
     tm_wheel_cfg_t wheel;
     tm_view_cfg_t view;
     uint8_t n_bindings;
@@ -184,6 +185,7 @@ typedef struct {
     uint8_t schema;
     uint8_t target;          /* tm_target_t */
     uint16_t polling_hz;     /* 250/500/1000 */
+    uint8_t pointer_toggle_key; /* HID usage，默认 F8 */
     char active_profile[TM_MAX_PROFILE_NAME];
     char wifi_ssid[33];
     char wifi_password[65];
@@ -201,6 +203,8 @@ typedef struct {
         uint8_t id;
         uint16_t x;          /* 0..32767 */
         uint16_t y;
+        uint16_t width;      /* Android Contact Width，0=未设置 */
+        uint16_t height;     /* Android Contact Height */
     } touches[TM_MAX_CONTACTS];
     int16_t mouse_dx;
     int16_t mouse_dy;

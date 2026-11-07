@@ -157,6 +157,9 @@
             </label>
             <label>iOS 指针灵敏度<input id="cIosSens" type="number" min="0.1" max="5" step="0.05"></label>
             <p class="note">iOS 为混合身份：触摸屏 + 鼠标 + 键盘；F8 或概览“鼠标模式”切换指针/视角。触摸需开启“辅助功能 → 缩放”，iPhone 指针需辅助触控。</p>
+            <label>指针/视角切换键
+              <select id="pointerKeySelect"></select>
+            </label>
             <label>映射目标
               <select id="cTarget">
                 <option value="android">Android · 绝对多点触摸</option>
@@ -167,6 +170,15 @@
               <label>画布宽 px<input id="cvW" type="number" min="320" max="3840" step="1"></label>
               <label>画布高 px<input id="cvH" type="number" min="320" max="3840" step="1"></label>
             </div>
+            <p class="note">上传背景图会自动填入图片分辨率；轮盘会按高/宽补偿，横向 A/D 与纵向 W/S 物理长度一致。</p>
+            <label>充电口朝向
+              <select id="portOrientation">
+                <option value="bottom">朝下</option>
+                <option value="right">朝右</option>
+                <option value="top">朝上</option>
+                <option value="left">朝左</option>
+              </select>
+            </label>
             <label>背景截图（仅本地预览）
               <input id="cvBg" type="file" accept="image/*">
             </label>
@@ -373,6 +385,6 @@
     </div>
   </div>
 </div>
-<script src="/app.js?v=20261106d"></script>
+<script src="/app.js?v=20261106f"></script>
 </body>
 </html>

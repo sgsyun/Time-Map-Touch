@@ -154,13 +154,18 @@ void app_main(void)
                       s_cfg.target == TM_TARGET_IOS ? s_cfg.ios_max_contacts : TM_MAX_CONTACTS,
                       s_cfg.ios_sensitivity);
     tm_engine_set_rate(&s_engine, s_cfg.polling_hz);
+    tm_engine_set_pointer_key(&s_engine, s_cfg.pointer_toggle_key);
 
+    ESP_LOGI(TAG, "view cfg c=%.3f,%.3f wh=%.3f,%.3f rot=%u screen=%ux%u",
+             s_profile.view.center.x, s_profile.view.center.y,
+             s_profile.view.width, s_profile.view.height, s_profile.rotation,
+             s_profile.screen_w, s_profile.screen_h);
     ESP_LOGI(TAG, "target=%s profile='%s' bindings=%u polling=%uHz",
              s_cfg.target == TM_TARGET_IOS ? "iOS" : "Android",
              s_profile.name, s_profile.n_bindings, s_cfg.polling_hz);
 
     uint8_t usb_profile = TM_USB_PROFILE_ANDROID;
-    uint8_t usb_contacts = TM_MAX_CONTACTS;
+    uint8_t usb_contacts = TM_MAX_CONTACTS;  /* Android 10 点，6 字节/指 */
     if (s_cfg.target == TM_TARGET_IOS) {
         usb_profile = TM_USB_PROFILE_IOS_HYBRID;
         usb_contacts = s_cfg.ios_max_contacts;

@@ -9,7 +9,7 @@ Base URL: `http://192.168.4.1`（或状态页显示的 IP）。所有请求/响�
 ```json
 {
   "product": "TimeMapping",
-  "version": "0.0.1bate",
+  "version": "0.0.2bate",
   "role": "main",
   "uptimeS": 123,
   "freeHeap": 183000,

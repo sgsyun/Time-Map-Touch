@@ -55,10 +55,12 @@ const KEY_LABELS = {
   COMMA:',', PERIOD:'.', SLASH:'/', UP:'↑', DOWN:'↓', LEFT:'←', RIGHT:'→',
 };
 const displayKey = (k) => KEY_LABELS[k] || k || '-';
+const PORT_ROTATION = { bottom:0, right:270, top:180, left:90 };
+const rotationToPort = (r) => Object.keys(PORT_ROTATION).find(k => PORT_ROTATION[k] === Number(r)) || 'bottom';
 
 function defaultProfile() {
   return {
-    schema: 1, name: 'FPS 默认', rotation: 0,
+    schema: 1, name: 'FPS 默认', rotation: 0, screenW: 0, screenH: 0,
     wheel: {
       enabled: true, center: { x: 0.18, y: 0.72 }, radius: 0.075, sprintRadius: 0.145,
       up: 'W', down: 'S', left: 'A', right: 'D', sprint: 'LSHIFT', sprintMode: 'hold',
@@ -83,7 +85,7 @@ function defaultProfile() {
 }
 function defaultConfig() {
   return {
-    target:'android', pollingHz:500, activeProfile:'FPS 默认',
+    target:'android', pollingHz:500, pointerToggleKey:'F8', activeProfile:'FPS 默认',
     iosTouch:true, iosMaxContacts:5, iosSensitivity:1,
     wifi:{ ssid:'TimeMapping', channel:6 },
   };
@@ -159,6 +161,8 @@ function normalizeProfile(p) {
   p.schema = 1;
   p.name = p.name || d.name;
   p.rotation = Number(p.rotation) || 0;
+  p.screenW = Number(p.screenW) || 0;
+  p.screenH = Number(p.screenH) || 0;
   p.wheel = Object.assign({}, d.wheel, p.wheel || {});
   p.wheel.center = Object.assign({}, d.wheel.center, (p.wheel && p.wheel.center) || {});
   p.view = Object.assign({}, d.view, p.view || {});
@@ -255,7 +259,7 @@ function renderDashboard() {
   const pointerSupported = !!eng.pointerSupported;
   $('#pointerModeLabel').textContent = eng.pointerMode ? '指针' : '视角';
   $('#dashPointerBtn').disabled = !pointerSupported;
-  $('#dashPointerBtn').title = pointerSupported ? 'F8 切换指针/视角' : '当前目标不支持；iOS 请切换原生光标模式';
+  $('#dashPointerBtn').title = pointerSupported ? (displayKey(cfg.pointerToggleKey || 'F8') + ' 切换指针/视角') : '当前目标不支持；iOS 请切换原生光标模式';
 
   $('#statLink').textContent = link.online ? '在线' : '离线';
   $('#statLink').style.color = link.online ? 'var(--ok)' : 'var(--danger)';
@@ -305,6 +309,7 @@ function configPayload(opts = {}) {
   return {
     target: c.target || 'android',
     pollingHz: Number(c.pollingHz) || 500,
+    pointerToggleKey: c.pointerToggleKey || 'F8',
     activeProfile: c.activeProfile || (state.profile && state.profile.name) || 'FPS 默认',
     iosTouch: true,
     iosNativeCursor: false,
@@ -326,7 +331,9 @@ function fillMappingForm() {
   $('#editorProfileName').textContent = p.name;
   $('#pName').value = p.name;
   $('#pRotation').value = String(p.rotation || 0);
+  $('#portOrientation').value = rotationToPort(p.rotation);
   $('#cPolling').value = String(c.pollingHz || 500);
+  if ($('#pointerKeySelect')) $('#pointerKeySelect').value = c.pointerToggleKey || 'F8';
   $('#cIosMax').value = Number(c.iosMaxContacts) === 10 ? '10' : '5';
   $('#cIosSens').value = c.iosSensitivity == null ? 1 : c.iosSensitivity;
   $('#cTarget').value = c.target || 'android';
@@ -537,11 +544,19 @@ function addKeyAt(x, y, key) {
   markDirty(); renderKeyList(); drawEditor(); updateWarnings(); updateProfileJson();
 }
 
-const ADD_KEY_OPTIONS = [
-  'Q','E','R','F','G','H','J','K','L','M','N','T','Y','U','I','O','P',
-  'Z','X','C','V','B','1','2','3','4','5','6','7','8','9','0',
-  'SPACE','LMB','RMB','MMB','MB4','MB5'
-];
+const ADD_KEY_OPTIONS = Array.from(new Set([
+  ...Object.values(CODE_TO_KEY),
+  ...MOUSE_TO_KEY,
+]));
+
+function initPointerKeyOptions() {
+  const sel = $('#pointerKeySelect');
+  if (!sel) return;
+  sel.innerHTML = ADD_KEY_OPTIONS
+    .map(k => `<option value="${k}">${esc(displayKey(k))}</option>`)
+    .join('');
+}
+initPointerKeyOptions();
 
 function fillAddKeyOptions() {
   const sel = $('#addKeySelect');
@@ -605,6 +620,10 @@ function loadCanvasSettings() {
       if (typeof v.bg === 'string' && v.bg.startsWith('data:image/')) state.canvas.bg = v.bg;
     }
   } catch (_) {}
+  if (state.profile && Number(state.profile.screenW) >= 320 && Number(state.profile.screenH) >= 320) {
+    state.canvas.w = Number(state.profile.screenW);
+    state.canvas.h = Number(state.profile.screenH);
+  }
   const w = $('#cvW'), h = $('#cvH');
   if (w) w.value = state.canvas.w;
   if (h) h.value = state.canvas.h;
@@ -643,10 +662,15 @@ function setCanvasBackground(file) {
       const store = new Image();
       store.onload = () => { state.canvas.img = store; saveCanvasSettings(); drawEditor(); drawMini(); };
       store.src = state.canvas.bg;
-      if (state.canvas.w === 1920 && state.canvas.h === 1080 && img.width && img.height) {
+      if (img.width && img.height) {
         state.canvas.w = img.width; state.canvas.h = img.height;
+        if (state.profile) {
+          state.profile.screenW = img.width;
+          state.profile.screenH = img.height;
+        }
         $('#cvW').value = img.width; $('#cvH').value = img.height;
         applyCanvasAspect();
+        markDirty(); updateProfileJson();
       }
     };
     img.src = reader.result;
@@ -723,18 +747,22 @@ function drawScene(canvas, editable) {
   // WASD 轮盘
   if (p.wheel.enabled) {
     const wx = cx(p.wheel.center.x), wy = cy(p.wheel.center.y);
+    /* 归一化 Y 半径在屏幕上对应物理半径；用画布高度而不是宽度，
+     * 否则横屏/竖屏下 UI 圆和实际映射长度会不一致。 */
+    const wheelR = Math.max(8, p.wheel.radius * h);
+    const sprintR = Math.max(10, p.wheel.sprintRadius * h);
     ctx.setLineDash([5, 5]);
     ctx.strokeStyle = 'rgba(94,234,212,.5)';
     ctx.lineWidth = 1.3;
-    ctx.beginPath(); ctx.arc(wx, wy, Math.max(8, p.wheel.radius * w), 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(wx, wy, wheelR, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = 'rgba(94,234,212,.25)';
-    ctx.beginPath(); ctx.arc(wx, wy, Math.max(10, p.wheel.sprintRadius * w), 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(wx, wy, sprintR, 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
     // 方向提示
     ctx.fillStyle = 'rgba(94,234,212,.16)';
-    ctx.beginPath(); ctx.arc(wx, wy, Math.max(11, p.wheel.radius * w * 0.5), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(wx, wy, Math.max(11, wheelR * 0.5), 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(94,234,212,.9)'; ctx.lineWidth = 1.6;
-    const r = Math.max(9, p.wheel.radius * w);
+    const r = Math.max(9, wheelR);
     line(ctx, wx, wy, wx, wy - r * 1.15); line(ctx, wx, wy, wx - r * 1.15, wy);
     line(ctx, wx, wy, wx, wy + r * 1.15); line(ctx, wx, wy, wx + r * 1.15, wy);
     ctx.fillStyle = 'rgba(167,243,208,.95)';
@@ -745,13 +773,13 @@ function drawScene(canvas, editable) {
     ctx.fillText('D', wx + r * 1.35, wy);
     if (editable) {
       handle(ctx, wx, wy, 'wheel');
-      handle(ctx, wx + Math.max(8, p.wheel.radius * w), wy, 'radius');
+      handle(ctx, wx + wheelR, wy, 'radius');
     }
   }
 
   // 按键触点
   p.keys.forEach((k, i) => {
-    const x = cx(k.x), y = cy(k.y), r = Math.max(9, k.radius * w);
+    const x = cx(k.x), y = cy(k.y), r = Math.max(9, k.radius * h);
     const selected = editable && state.selected && state.selected.type === 'key' && state.selected.index === i;
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = selected ? 'rgba(251,113,133,.24)' : 'rgba(251,191,36,.15)';
@@ -828,7 +856,7 @@ function hitTest(pt) {
     if (Math.abs(pt.x - center.x) <= halfW && Math.abs(pt.y - center.y) <= halfH) return { type:'view' };
   }
   if (p.wheel.enabled) {
-    const edge = { x:p.wheel.center.x + p.wheel.radius, y:p.wheel.center.y };
+    const edge = { x:p.wheel.center.x + p.wheel.radius * (p.screenH > 0 && p.screenW > 0 ? p.screenH / p.screenW : 1), y:p.wheel.center.y };
     if (dist(pt, edge) <= 0.03) return { type:'wheel-radius' };
     if (dist(pt, p.wheel.center) <= 0.035) return { type:'wheel' };
   }
@@ -902,7 +930,6 @@ function beginCapture(target) {
   $('#captureOverlay').classList.remove('hidden');
   state.capture.keyHandler = (e) => {
     e.preventDefault(); e.stopPropagation();
-    if (e.key === 'Escape') { cancelCapture(); return; }
     const k = CODE_TO_KEY[e.code] || (e.key && e.key.length === 1 ? e.key.toUpperCase() : null);
     if (!k) return;
     finishCapture(k, false);
@@ -937,6 +964,8 @@ function finishCapture(key, isMouse) {
   } else if (t.type === 'wheel') {
     if (isMouse) { toast('WASD 轮盘键必须是键盘键', true); cancelCapture(); return; }
     state.profile.wheel[t.field] = key;
+  } else if (t.type === 'pointerToggle') {
+    state.config.pointerToggleKey = key;
   } else if (t.type === 'viewActivate') {
     state.profile.view.activateKey = key;
     state.profile.view.activate = 'button';
@@ -1267,10 +1296,20 @@ $('#addKeyConfirm').onclick = () => {
 $('#addKeyClose').onclick = () => { hideAddKey(); drawEditor(); };
 $('#addKeySelect').onchange = () => {};
 $('#cvW').addEventListener('input', e => {
-  const v = Number(e.target.value); if (v >= 320) { state.canvas.w = v; applyCanvasAspect(); saveCanvasSettings(); drawEditor(); }
+  const v = Number(e.target.value);
+  if (v >= 320) {
+    state.canvas.w = v;
+    if (state.profile) state.profile.screenW = v;
+    applyCanvasAspect(); saveCanvasSettings(); markDirty(); updateProfileJson(); drawEditor();
+  }
 });
 $('#cvH').addEventListener('input', e => {
-  const v = Number(e.target.value); if (v >= 320) { state.canvas.h = v; applyCanvasAspect(); saveCanvasSettings(); drawEditor(); }
+  const v = Number(e.target.value);
+  if (v >= 320) {
+    state.canvas.h = v;
+    if (state.profile) state.profile.screenH = v;
+    applyCanvasAspect(); saveCanvasSettings(); markDirty(); updateProfileJson(); drawEditor();
+  }
 });
 $('#cvBg').addEventListener('change', e => { setCanvasBackground(e.target.files && e.target.files[0]); });
 $('#cvBgClear').onclick = () => {
@@ -1294,8 +1333,29 @@ $('#pName').addEventListener('input', e => {
   $('#editorProfileName').textContent = e.target.value || '-';
   markDirty(); updateProfileJson();
 });
-$('#pRotation').addEventListener('change', e => { state.profile.rotation = Number(e.target.value); markDirty(); drawEditor(); updateProfileJson(); });
+$('#pRotation').addEventListener('change', e => {
+  state.profile.rotation = Number(e.target.value);
+  $('#portOrientation').value = rotationToPort(state.profile.rotation);
+  markDirty(); drawEditor(); updateProfileJson();
+});
+$('#portOrientation').addEventListener('change', e => {
+  state.profile.rotation = PORT_ROTATION[e.target.value] || 0;
+  $('#pRotation').value = String(state.profile.rotation);
+  markDirty(); drawEditor(); updateProfileJson();
+});
 $('#cPolling').addEventListener('change', e => { state.config.pollingHz = Number(e.target.value); markDirty(); });
+$('#pointerKeySelect').addEventListener('change', async e => {
+  state.config.pointerToggleKey = e.target.value;
+  markDirty();
+  try {
+    const cfg = configPayload({ includeWifi:true, includePassword:false });
+    cfg.activeProfile = state.config.activeProfile || (state.profile && state.profile.name) || 'FPS 默认';
+    await api('/api/config', { method:'PUT', body: JSON.stringify(cfg) });
+    toast('切换键已应用：' + displayKey(e.target.value));
+  } catch (err) {
+    toast('切换键保存失败：' + err.message, true);
+  }
+});
 $('#cIosMax').addEventListener('change', e => {
   state.config.iosMaxContacts = Number(e.target.value) === 10 ? 10 : 5;
   markDirty();

@@ -205,6 +205,10 @@ int tm_profile_from_json(const char *json, size_t len, tm_profile_t *out,
     if (p.rotation != 0 && p.rotation != 90 && p.rotation != 180 && p.rotation != 270) {
         p.rotation = 0;
     }
+    p.screen_w = (uint16_t)get_int(root, "screenW", 0);
+    p.screen_h = (uint16_t)get_int(root, "screenH", 0);
+    if (p.screen_w > 10000) p.screen_w = 0;
+    if (p.screen_h > 10000) p.screen_h = 0;
 
     const cJSON *wheel = cJSON_GetObjectItemCaseSensitive(root, "wheel");
     if (cJSON_IsObject(wheel)) {
@@ -313,6 +317,8 @@ char *tm_profile_to_json(const tm_profile_t *p)
     cJSON_AddNumberToObject(root, "schema", 1);
     cJSON_AddStringToObject(root, "name", p->name);
     cJSON_AddNumberToObject(root, "rotation", p->rotation);
+    cJSON_AddNumberToObject(root, "screenW", p->screen_w);
+    cJSON_AddNumberToObject(root, "screenH", p->screen_h);
 
     cJSON *w = cJSON_AddObjectToObject(root, "wheel");
     cJSON_AddBoolToObject(w, "enabled", p->wheel.enabled);
@@ -394,6 +400,12 @@ int tm_config_from_json(const char *json, size_t len, tm_config_t *out,
     c.polling_hz = (uint16_t)get_int(root, "pollingHz", c.polling_hz);
     if (c.polling_hz < 125) c.polling_hz = 125;
     if (c.polling_hz > 1000) c.polling_hz = 1000;
+    {
+        char kb[24];
+        const char *pk = key_name_or(root, "pointerToggleKey", "F8", kb, sizeof(kb));
+        c.pointer_toggle_key = tm_key_from_name(pk);
+        if (c.pointer_toggle_key == TM_KEY_NONE) c.pointer_toggle_key = 0x41;
+    }
     const char *ap = get_str(root, "activeProfile", c.active_profile);
     snprintf(c.active_profile, sizeof(c.active_profile), "%s", ap);
 
@@ -437,6 +449,7 @@ char *tm_config_to_json(const tm_config_t *cfg)
     cJSON_AddNumberToObject(root, "schema", 1);
     cJSON_AddStringToObject(root, "target", cfg->target == TM_TARGET_IOS ? "ios" : "android");
     cJSON_AddNumberToObject(root, "pollingHz", cfg->polling_hz);
+    cJSON_AddStringToObject(root, "pointerToggleKey", tm_key_name(cfg->pointer_toggle_key));
     cJSON_AddStringToObject(root, "activeProfile", cfg->active_profile);
     cJSON_AddBoolToObject(root, "iosNativeCursor", cfg->ios_native_cursor);
     cJSON_AddBoolToObject(root, "iosTouch", cfg->ios_touch);

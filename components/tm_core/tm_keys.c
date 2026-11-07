@@ -179,6 +179,7 @@ void tm_default_config(tm_config_t *cfg)
     cfg->schema = 1;
     cfg->target = TM_TARGET_ANDROID;
     cfg->polling_hz = 500;
+    cfg->pointer_toggle_key = 0x41;  /* F8 */
     safe_copy(cfg->active_profile, sizeof(cfg->active_profile), "FPS 默认");
     safe_copy(cfg->wifi_ssid, sizeof(cfg->wifi_ssid), "TimeMapping");
     safe_copy(cfg->wifi_password, sizeof(cfg->wifi_password), "shiguang123");
@@ -196,6 +197,8 @@ void tm_default_profile(tm_profile_t *p)
     p->schema = 1;
     safe_copy(p->name, sizeof(p->name), "FPS 默认");
     p->rotation = 0;
+    p->screen_w = 0;
+    p->screen_h = 0;
 
     p->wheel.enabled = true;
     p->wheel.center = (tm_point_t){0.18f, 0.72f};

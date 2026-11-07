@@ -302,6 +302,7 @@ static esp_err_t h_config_put(httpd_req_t *req)
                       s_cfg->target == TM_TARGET_IOS ? s_cfg->ios_max_contacts : TM_MAX_CONTACTS,
                       s_cfg->ios_sensitivity);
     tm_engine_set_rate(s_engine, s_cfg->polling_hz);
+    tm_engine_set_pointer_key(s_engine, s_cfg->pointer_toggle_key);
 
     if (profile_changed) {
         tm_profile_t p;

@@ -10,6 +10,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include <string.h>
 #include <math.h>
 
@@ -133,9 +134,14 @@ static int acquire_slot(tm_engine_t *e, uint8_t owner, uint8_t priority,
     e->slots[idx].used = true;
     e->slots[idx].owner = owner;
     e->slots[idx].priority = priority;
-    /* 固定用槽位号作为 Contact ID（0..N-1）；复用 ID 让 iOS 把新按下
-     * 当成同一触点的移动，而不是不断新增触点直至占满上限。 */
+    /* 视角也使用固定槽位 ID；之前递增 ID 会让 iOS 直接丢弃触点。 */
     e->slots[idx].cid = (uint8_t)idx;
+    /* Android 触点面积档位：459/1835/4129/7341 px²（按 1080 宽屏换算的
+     * Contact Width/Height 原始值）。每次新按下随机一档。 */
+    static const uint16_t sizes[4] = {733, 1466, 2199, 2933};
+    uint16_t wh = sizes[esp_random() & 3u];
+    e->slots[idx].width = wh;
+    e->slots[idx].height = wh;
     e->slots[idx].x = tm_clampf(x, 0.0f, 1.0f);
     e->slots[idx].y = tm_clampf(y, 0.0f, 1.0f);
     e->slots[idx].until_ms = until_ms;
@@ -191,6 +197,8 @@ static void fill_touch_report(tm_engine_t *e, tm_report_t *out)
         out->touches[n].id = e->slots[i].cid;  /* 每个槽位固定 ID，避免触点顺序变化时“滑到另一个点” */
         out->touches[n].x = (uint16_t)(tm_clampf(x, 0.0f, 1.0f) * 32767.0f + 0.5f);
         out->touches[n].y = (uint16_t)(tm_clampf(y, 0.0f, 1.0f) * 32767.0f + 0.5f);
+        out->touches[n].width = e->slots[i].width;
+        out->touches[n].height = e->slots[i].height;
         n++;
     }
     out->touch_count = n;
@@ -245,6 +253,7 @@ static void update_wheel(tm_engine_t *e, uint32_t now_ms)
 
     if (ix == 0 && iy == 0) {
         release_owner(e, TM_ENGINE_OWNER_WHEEL);
+        e->wheel_human_active = false;
         return;
     }
 
@@ -252,10 +261,54 @@ static void update_wheel(tm_engine_t *e, uint32_t now_ms)
     float len = sqrtf(fx * fx + fy * fy);
     if (len > 0.001f) { fx /= len; fy /= len; }
     float radius = sprint_now ? w->sprint_radius : w->radius;
-    float x = w->center.x + fx * radius;
-    float y = w->center.y + fy * radius;
+    /* 归一化坐标下，同样 radius 在横/竖方向的物理长度不同。
+     * 按屏幕高/宽补偿 X，使轮盘在手机上也是正圆。 */
+    float rx = radius;
+    if (e->profile.screen_w > 0 && e->profile.screen_h > 0) {
+        float sw = (float)e->profile.screen_w;
+        float sh = (float)e->profile.screen_h;
+        rx *= sh / sw;
+    }
+    float tx = w->center.x + fx * rx;
+    float ty = w->center.y + fy * radius;
+
+    /* 人手模拟：首次按下直接到目标，之后向新方向平滑移动，并叠加
+     * 低频的小幅抖动；避免每一帧都是完全相同的机械坐标。 */
+    if (!e->wheel_human_active) {
+        /* 真人从轮盘中心按下，再滑向目标方向；不要一上来就点在边缘。 */
+        e->wheel_cur_x = w->center.x;
+        e->wheel_cur_y = w->center.y;
+        e->wheel_jitter_x = 0;
+        e->wheel_jitter_y = 0;
+        e->wheel_human_active = true;
+        e->wheel_next_jitter_ms = now_ms + 35 + (esp_random() % 50);
+    } else {
+        e->wheel_cur_x += (tx - e->wheel_cur_x) * 0.42f;
+        e->wheel_cur_y += (ty - e->wheel_cur_y) * 0.42f;
+        if ((int32_t)(now_ms - e->wheel_next_jitter_ms) >= 0) {
+            e->wheel_jitter_x = ((int32_t)(esp_random() % 1201) - 600) * 0.000004f;
+            e->wheel_jitter_y = ((int32_t)(esp_random() % 1201) - 600) * 0.000004f;
+            e->wheel_next_jitter_ms = now_ms + 40 + (esp_random() % 70);
+        }
+    }
+    float x = tm_clampf(e->wheel_cur_x + e->wheel_jitter_x, 0.0f, 1.0f);
+    float y = tm_clampf(e->wheel_cur_y + e->wheel_jitter_y, 0.0f, 1.0f);
     acquire_slot(e, TM_ENGINE_OWNER_WHEEL, 70, x, y, 0);
     (void)now_ms;
+}
+
+static void random_binding_point(const tm_engine_t *e, const tm_binding_t *b,
+                                 float *x, float *y)
+{
+    float u = (float)(esp_random() & 0xFFFFu) / 65535.0f;
+    float a = (float)(esp_random() & 0xFFFFu) * (6.2831853f / 65535.0f);
+    float r = sqrtf(u) * b->radius;
+    float rx = r;
+    if (e->profile.screen_w > 0 && e->profile.screen_h > 0) {
+        rx *= (float)e->profile.screen_h / (float)e->profile.screen_w;
+    }
+    *x = tm_clampf(b->pos.x + cosf(a) * rx, 0.0f, 1.0f);
+    *y = tm_clampf(b->pos.y + sinf(a) * r, 0.0f, 1.0f);
 }
 
 static void update_bindings(tm_engine_t *e, uint32_t now_ms)
@@ -283,7 +336,9 @@ static void update_bindings(tm_engine_t *e, uint32_t now_ms)
             uint16_t pr16 = (uint16_t)(20u + b->priority);
             uint8_t pr = pr16 > 255u ? 255u : (uint8_t)pr16;
             uint32_t until = b->mode == TM_MODE_TAP ? now_ms + (b->hold_ms ? b->hold_ms : 45) : 0;
-            acquire_slot(e, owner, pr, b->pos.x, b->pos.y, until);
+            float bx, by;
+            random_binding_point(e, b, &bx, &by);
+            acquire_slot(e, owner, pr, bx, by, until);
             e->bind_next[i] = now_ms + (b->repeat_ms ? b->repeat_ms : 0xFFFFFFFFu);
         } else if (!down && e->prev_bind[i]) {
             if (b->mode == TM_MODE_HOLD) release_owner(e, owner);
@@ -292,8 +347,10 @@ static void update_bindings(tm_engine_t *e, uint32_t now_ms)
             release_owner(e, owner);
             uint32_t until = now_ms + (b->hold_ms ? b->hold_ms : 45);
             uint16_t pr16 = (uint16_t)(20u + b->priority);
+            float bx, by;
+            random_binding_point(e, b, &bx, &by);
             acquire_slot(e, owner, pr16 > 255u ? 255u : (uint8_t)pr16,
-                         b->pos.x, b->pos.y, until);
+                         bx, by, until);
             e->bind_next[i] = now_ms + b->repeat_ms;
         }
         e->prev_bind[i] = down;
@@ -364,38 +421,78 @@ static void update_view(tm_engine_t *e, uint32_t now_ms, tm_report_t *out)
     }
 
     bool moved = (dx != 0 || dy != 0);
-    if (moved) {
-        if (!e->view_active && !e->view_recentering) {
-            acquire_slot(e, TM_ENGINE_OWNER_VIEW, 60, v->center.x, v->center.y, 0);
-            e->view_active = true;
-            e->view_x = v->center.x;
-            e->view_y = v->center.y;
-        }
-        if (e->view_recentering && now_ms >= e->view_recenter_at_ms) {
-            acquire_slot(e, TM_ENGINE_OWNER_VIEW, 60, v->center.x, v->center.y, 0);
+
+    /* 到了重置时间就重新按下，不依赖这一帧是否还有鼠标增量；
+     * 否则鼠标停一下再动时，recentering 可能永远不再申请触点。 */
+    if (e->view_recentering && (int32_t)(now_ms - e->view_recenter_at_ms) >= 0) {
+        int idx = acquire_slot(e, TM_ENGINE_OWNER_VIEW, 60,
+                               e->view_reset_x, e->view_reset_y, 0);
+        if (idx != SLOT_NONE) {
             e->view_active = true;
             e->view_recentering = false;
-            e->view_x = v->center.x;
-            e->view_y = v->center.y;
-        }
-        if (e->view_active) {
-            /* iOS 触摸更新幅度偏小，使用更大的基础增益；Android 保持原值。 */
-            float gain = (e->target == TM_TARGET_IOS) ? 0.00035f : 0.00008f;
-            e->view_x += (float)dx * v->sens_x * gain;
-            e->view_y += (float)dy * v->sens_y * gain;
-            float half_w = v->width * 0.5f, half_h = v->height * 0.5f;
-            float minx = v->center.x - half_w, maxx = v->center.x + half_w;
-            float miny = v->center.y - half_h, maxy = v->center.y + half_h;
-            /* 到边只夹住坐标，保持同一触点按住；抬指/回中会让 iOS 把轨迹拆成点击。 */
-            e->view_x = tm_clampf(e->view_x, minx, maxx);
-            e->view_y = tm_clampf(e->view_y, miny, maxy);
-            move_slot(e, TM_ENGINE_OWNER_VIEW, e->view_x, e->view_y);
+            e->view_x = e->view_reset_x;
+            e->view_y = e->view_reset_y;
             e->view_last_move_ms = now_ms;
+            e->view_acquired_ms = now_ms;
+            e->view_hold_until_ms = now_ms;
+            e->view_edge_pending = false;
+            ESP_LOGI(TAG, "view reset done x=%.3f y=%.3f slot=%d id=%u",
+                     e->view_x, e->view_y, idx, e->slots[idx].cid);
         }
     }
 
-    if (e->view_active && v->release_ms > 0 &&
-        now_ms - e->view_last_move_ms > v->release_ms &&
+    if (moved) {
+        if (!e->view_active && !e->view_recentering) {
+            int idx = acquire_slot(e, TM_ENGINE_OWNER_VIEW, 60,
+                                   v->center.x, v->center.y, 0);
+            if (idx != SLOT_NONE) {
+                e->view_active = true;
+                e->view_x = v->center.x;
+                e->view_y = v->center.y;
+                e->view_acquired_ms = now_ms;
+            }
+        }
+        if (e->view_active && (int32_t)(now_ms - e->view_hold_until_ms) >= 0) {
+            /* iOS 触摸更新幅度偏小，使用更大的基础增益；Android 保持原值。 */
+            float gain = (e->target == TM_TARGET_IOS) ? 0.00035f : 0.00008f;
+            float nx = e->view_x + (float)dx * v->sens_x * gain;
+            float ny = e->view_y + (float)dy * v->sens_y * gain;
+            float half_w = v->width * 0.5f, half_h = v->height * 0.5f;
+            float minx = v->center.x - half_w, maxx = v->center.x + half_w;
+            float miny = v->center.y - half_h, maxy = v->center.y + half_h;
+            /* 接近边界前提前抬指，回到中心附近的随机点，而不是卡在边缘。
+             * 随机延迟/偏移让轨迹更像真人拇指，也避免固定回中心。 */
+            float mx = v->width * 0.005f, my = v->height * 0.005f;
+            bool outside = (nx < minx + mx || nx > maxx - mx ||
+                            ny < miny + my || ny > maxy - my ||
+                            nx < 0.01f || nx > 0.99f || ny < 0.01f || ny > 0.99f);
+            if (outside) {
+                release_owner(e, TM_ENGINE_OWNER_VIEW);
+                e->view_active = false;
+                e->view_recentering = true;
+                e->view_reset_x = v->center.x + ((int32_t)(esp_random() % 2001) - 1000) * (v->width * 0.00006f);
+                e->view_reset_y = v->center.y + ((int32_t)(esp_random() % 2001) - 1000) * (v->height * 0.00006f);
+                e->view_reset_x = tm_clampf(e->view_reset_x, minx + mx, maxx - mx);
+                e->view_reset_y = tm_clampf(e->view_reset_y, miny + my, maxy - my);
+                e->view_recenter_at_ms = now_ms + 120 + (esp_random() % 80);
+                e->view_edge_pending = false;
+                ESP_LOGI(TAG, "view reset x=%.3f y=%.3f next=%u", e->view_x, e->view_y,
+                         (unsigned)e->view_recenter_at_ms);
+            } else {
+                e->view_x = nx;
+                e->view_y = ny;
+                move_slot(e, TM_ENGINE_OWNER_VIEW, e->view_x, e->view_y);
+                e->view_last_move_ms = now_ms;
+            }
+        }
+    }
+
+    /* Android 游戏常只跟踪第一个触点：视角静止后必须让出触点，
+     * 否则之后按 W/A/S/D 的轮盘触点永远排在视角触点之后。 */
+    uint32_t release_ms = v->release_ms;
+    if (e->target == TM_TARGET_ANDROID && release_ms == 0) release_ms = 120;
+    if (e->view_active && release_ms > 0 &&
+        now_ms - e->view_last_move_ms > release_ms &&
         v->activate != TM_VIEW_BUTTON) {
         release_owner(e, TM_ENGINE_OWNER_VIEW);
         e->view_active = false;
@@ -428,13 +525,15 @@ void tm_engine_init(tm_engine_t *e)
     e->lock = xSemaphoreCreateRecursiveMutex();
     e->tick_ms = 2;
     e->target = TM_TARGET_ANDROID;
+    e->pointer_toggle_key = 0x41;
     e->ios_native_cursor = true;
     e->ios_touch = true;
     e->pointer_mode = false;
     e->pointer_toggle_prev = false;
     e->contact_limit = TM_MAX_CONTACTS;
     e->ios_sensitivity = 1.0f;
-    e->next_cid = 1;
+    e->next_cid = TM_MAX_CONTACTS;
+    e->view_next_cid = 1;
     tm_default_profile(&e->profile);
 }
 
@@ -496,6 +595,15 @@ void tm_engine_set_ios(tm_engine_t *e, bool native_cursor, bool touch_mode,
     unlock_engine(e);
 }
 
+void tm_engine_set_pointer_key(tm_engine_t *e, uint8_t usage)
+{
+    if (!e) return;
+    lock_engine(e);
+    e->pointer_toggle_key = usage ? usage : 0x41;
+    e->pointer_toggle_prev = false;
+    unlock_engine(e);
+}
+
 void tm_engine_set_rate(tm_engine_t *e, uint32_t hz)
 {
     if (!e) return;
@@ -511,14 +619,17 @@ void tm_engine_key(tm_engine_t *e, uint8_t usage, bool down)
 {
     if (!e) return;
     lock_engine(e);
-    /* F8：在 Android 触屏模式下切换“鼠标指针 / 游戏视角”。 */
-    if (usage == 0x41) {
+    /* 可配置的指针/视角切换键（默认 F8）。 */
+    if (e->pointer_toggle_key != TM_KEY_NONE && usage == e->pointer_toggle_key) {
+        ESP_LOGI(TAG, "toggle key %02X %s", usage, down ? "down" : "up");
         if (down && !e->pointer_toggle_prev) pointer_toggle_locked(e);
         e->pointer_toggle_prev = down;
         unlock_engine(e);
         return;
     }
     key_set(e, usage, down);
+    if (usage == 0x1A || usage == 0x04 || usage == 0x16 || usage == 0x07)
+        ESP_LOGI(TAG, "key %02X %s pointer=%d", usage, down ? "down" : "up", e->pointer_mode);
     unlock_engine(e);
 }
 
@@ -608,6 +719,18 @@ void tm_engine_tick(tm_engine_t *e, uint32_t now_ms, tm_report_t *out)
 
     fill_keyboard(e, out, touch_mode);
     fill_touch_report(e, out);
+    static int last_count = -1;
+    static int last_pointer = -1;
+    if ((int)out->touch_count != last_count || (int)pointer != last_pointer) {
+        ESP_LOGI(TAG, "tick pointer=%d touch=%u first=%u,%u id=%u view=%d wheel=%d",
+                 pointer, out->touch_count,
+                 out->touch_count ? out->touches[0].x : 0,
+                 out->touch_count ? out->touches[0].y : 0,
+                 out->touch_count ? out->touches[0].id : 0,
+                 e->view_active, find_owner(e, TM_ENGINE_OWNER_WHEEL) != SLOT_NONE);
+        last_count = out->touch_count;
+        last_pointer = pointer;
+    }
 
     unlock_engine(e);
 }

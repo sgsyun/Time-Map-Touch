@@ -39,6 +39,7 @@ typedef struct {
         uint8_t  cid;
         uint8_t  priority;
         float    x, y;
+        uint16_t width, height;
         uint32_t until_ms;   /* 0 = 保持到松手 */
     } slots[TM_MAX_CONTACTS];
 
@@ -52,6 +53,7 @@ typedef struct {
 
     tm_profile_t profile;
     uint8_t  target;
+    uint8_t  pointer_toggle_key;
     bool     ios_native_cursor;
     bool     ios_touch;
     bool     pointer_mode;
@@ -68,9 +70,19 @@ typedef struct {
 
     bool     view_active;
     float    view_x, view_y;
+    float    view_reset_x, view_reset_y;
     uint32_t view_last_move_ms;
+    uint32_t view_acquired_ms;
+    uint32_t view_hold_until_ms;
+    bool     view_edge_pending;
+    uint32_t view_edge_until_ms;
     bool     view_recentering;
     uint32_t view_recenter_at_ms;
+
+    float    wheel_cur_x, wheel_cur_y;
+    bool     wheel_human_active;
+    uint32_t wheel_next_jitter_ms;
+    float    wheel_jitter_x, wheel_jitter_y;
 
     bool     rapid_on;
     bool     rapid_prev;
@@ -80,6 +92,7 @@ typedef struct {
     uint32_t ticks;
     uint32_t evictions;
     uint8_t  next_cid;
+    uint8_t  view_next_cid;
     uint32_t last_tick_ms;
     void    *lock;
 } tm_engine_t;
@@ -91,6 +104,7 @@ void tm_engine_set_target(tm_engine_t *e, uint8_t target);
 void tm_engine_set_ios(tm_engine_t *e, bool native_cursor, bool touch_mode,
                        uint8_t max_contacts, float sensitivity);
 void tm_engine_set_rate(tm_engine_t *e, uint32_t hz);
+void tm_engine_set_pointer_key(tm_engine_t *e, uint8_t usage);
 
 void tm_engine_key(tm_engine_t *e, uint8_t usage, bool down);
 void tm_engine_mouse_move(tm_engine_t *e, int16_t dx, int16_t dy);
