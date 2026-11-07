@@ -89,6 +89,8 @@ def main() -> int:
                     help="print keyboard/button transitions")
     ap.add_argument("--board-log", action="store_true",
                     help="also print input-board serial logs")
+    ap.add_argument("--no-recenter", action="store_true",
+                    help="do not warp the PC cursor back to screen center (may stop at screen edge)")
     args = ap.parse_args()
 
     poll_hz = max(60, min(1000, args.poll_hz))
@@ -142,6 +144,14 @@ def main() -> int:
     pt = POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     last_x, last_y = pt.x, pt.y
+    screen_w = user32.GetSystemMetrics(0)
+    screen_h = user32.GetSystemMetrics(1)
+    center_x, center_y = screen_w // 2, screen_h // 2
+    if not args.no_recenter:
+        user32.SetCursorPos(center_x, center_y)
+        user32.GetCursorPos(ctypes.byref(pt))
+        last_x, last_y = pt.x, pt.y
+    print(f"  mouse cursor recenter: {'off' if args.no_recenter else 'on'}")
     last_sent_buttons = 0
     pending_dx = 0
     pending_dy = 0
@@ -214,13 +224,24 @@ def main() -> int:
             if down(VK_MBUTTON):
                 buttons |= 4
 
+            sent = False
             if buttons != last_sent_buttons:
                 last_sent_buttons = buttons
                 flush_mouse(force=True)
                 next_mouse_send = now + mouse_interval
+                sent = True
             elif now >= next_mouse_send:
                 flush_mouse()
                 next_mouse_send = now + mouse_interval
+                sent = True
+
+            if sent and not args.no_recenter:
+                # GetCursorPos stops producing dx at the Windows desktop edge.
+                # Warp back to the center after each flushed packet so long
+                # right/left strokes never hit that artificial wall.
+                user32.SetCursorPos(center_x, center_y)
+                user32.GetCursorPos(ctypes.byref(pt))
+                last_x, last_y = pt.x, pt.y
 
             frames += 1
             next_poll += poll_interval
